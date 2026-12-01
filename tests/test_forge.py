@@ -35,8 +35,8 @@ class Gitea(BaseHTTPRequestHandler):
     repo_status: int | None = None
     runs: list[dict] = []
     seen: list[tuple[str, str, dict | None, dict[str, str]]] = []
-    variables: dict[str, str] = {}
-    secrets: dict[str, str] = {}
+    variables: dict[str, Any] = {}
+    secrets: dict[str, Any] = {}
     #: A run's jobs, and each job's log; `logs` None is a Gitea too old to give them.
     jobs: list[dict] | None = []
     logs: dict[int, str] = {}
@@ -225,6 +225,7 @@ class ForgeTest(unittest.TestCase):
         self.assertIn("branch=main", Gitea.seen[0][1])
 
     def test_what_gitea_has_nothing_for_exits_3_and_one_not_in_the_contract_exits_2(self) -> None:
+        argv: tuple[str, ...]
         for argv in (("ensure-environment", "production"), ("oidc-subject",),
                      ("set-variable", "A", "1", "--environment", "production")):
             self.assertEqual(self.forge(*argv)[:2], (3, None), argv)

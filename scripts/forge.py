@@ -121,8 +121,8 @@ def api_of(scheme: str, netloc: str) -> str:
     return f"{scheme}://{netloc}/api/v1"
 
 
-def call(method: str, url: str, body: object | None = None, text: bool = False) -> tuple[int, object]:
-    """One request with the token, as (status, decoded JSON or None; or the body as text where `text`). A
+def call(method: str, url: str, body: object | None = None, as_text: bool = False) -> tuple[int, object]:
+    """One request with the token, as (status, decoded JSON or None; or the body as text where `as_text`). A
     missing or refused token, and a host that cannot be reached, exit 4; any other status is the caller's to
     read. Nothing here prints the body it sent, which may hold a secret."""
     token = os.environ.get(TOKEN, "")
@@ -130,7 +130,7 @@ def call(method: str, url: str, body: object | None = None, text: bool = False) 
         raise Refused(f"{TOKEN} is not set: make a token on the Gitea ({WHERE}) and export {TOKEN}", 4)
     data = None if body is None else json.dumps(body).encode("utf-8")
     request = urllib.request.Request(url, data=data, method=method, headers={
-        "Authorization": f"token {token}", "Accept": "text/plain" if text else "application/json",
+        "Authorization": f"token {token}", "Accept": "text/plain" if as_text else "application/json",
         "Content-Type": "application/json",
         "User-Agent": USER_AGENT,
     })
@@ -150,7 +150,7 @@ def call(method: str, url: str, body: object | None = None, text: bool = False) 
     except (urllib.error.URLError, OSError) as error:
         reason = getattr(error, "reason", error)
         raise Refused(f"{url} could not be reached ({reason}): check the remote and the network", 4) from None
-    if text:
+    if as_text:
         return status, raw.decode("utf-8", errors="replace") if status == 200 else None
     try:
         return status, json.loads(raw.decode("utf-8")) if raw.strip() else None
@@ -246,7 +246,7 @@ def failed_log(remote: str, url: str) -> str:
                       f"{url}")
     logs = []
     for job in red:
-        status, log = call("GET", f"{api}/jobs/{job.get('id')}/logs", text=True)
+        status, log = call("GET", f"{api}/jobs/{job.get('id')}/logs", as_text=True)
         if status == 404:
             raise Refused(f"{host_of(netloc)} gives no job log over its API: read the log at {url}, or a Gitea "
                           f"new enough to give it (1.24)", 3)
