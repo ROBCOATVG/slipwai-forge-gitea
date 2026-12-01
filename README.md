@@ -14,7 +14,7 @@ host `GET /api/v1/version`, and a 200 there is a Gitea.
 | `FORGE`: the script a project is given; it needs no tool | `slipwai_forge_gitea/__init__.py` |
 | Every call to Gitea, standard library only, contract 1 | `scripts/forge.py` |
 | What a Gitea answers, for the conformance suite's stand-in | `conformance/stand-in.json` |
-| `scripts/forge.py` against a Gitea served on 127.0.0.1 | `tests/` |
+| `scripts/forge.py`, every verb, against a Gitea served on 127.0.0.1 | `tests/` |
 
 ## `scripts/forge.py`
 
@@ -26,7 +26,19 @@ Run from the repository's root; `--remote <url>` goes after the verb and stands 
 | `describe` | `{"contract": 1, "forge", "host", "api", "repository", "identity", "ci", "capabilities"}`, with no network |
 | `ensure-repo [--private]` | Only a 404 is "not there"; then it is created with `main` under `/user/repos` when the token's login is the owner, else `/orgs/<owner>/repos`. Prints `{"repository", "created"}` |
 | `ci-runs --branch <b> --limit <n>` | Gitea Actions' `/actions/runs` (Gitea 1.24 or later) in the harbourmaster's shape |
-| anything else contract 1 names | exit 3 at this version |
+| `failed-log --url <run url>` | `/actions/runs/<n>/jobs`, then each failed job's `/actions/jobs/<id>/logs` under a `== <job> ==` line; text, not JSON. A Gitea that cannot give them (older than 1.24) exits 3 |
+| `set-variable <NAME> <value>` | GET `/actions/variables/<NAME>`, then PUT where it is there and POST where it is not. Prints `{}` |
+| `set-secret <NAME>` | The value on standard input (one trailing newline dropped), PUT to `/actions/secrets/<NAME>` as `{"data": …}`. Prints `{}` |
+| `dispatch <workflow> [--ref <r>] [--input k=v]…` | POST `/actions/workflows/<workflow>/dispatches` with `{"ref", "inputs"}`, the ref `main` where none is given. Prints `{}` |
+| `ensure-environment`, `oidc-subject`, and `--environment` on a variable or secret | exit 3: Gitea has no environments and no OIDC issuer, so a pipeline here signs in with a stored credential |
+
+`forge.json`'s `capabilities` are `dispatch`, `failed-log`, `secrets` and `variables`.
+
+A secret is never in argv, where every process on the machine can read it, a URL, or a line this prints:
+
+```sh
+printf %s "$DEPLOY_KEY" | python3 scripts/forge.py set-secret DEPLOY_KEY
+```
 
 Exit codes: 0 done; 1 failed, one line on stderr ending in the fix; 2 usage; 3 not done here; 4 the Gitea
 unreachable, or `GITEA_TOKEN` missing or refused. The token is read from the environment, never argv. Every

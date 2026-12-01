@@ -20,6 +20,6 @@
     "directory": ".github/workflows",
     "also": [".gitea/workflows"]
   },
-  "capabilities": [],
+  "capabilities": ["dispatch", "failed-log", "secrets", "variables"],
   "tags": ["forge", "gitea", "actions", "self-hosted"]
 }
