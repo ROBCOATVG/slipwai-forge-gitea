@@ -2,7 +2,7 @@
 did, moved here (forge plan 26.1c), what aws's `configure_gitea` and promote did for a target (26.3a), and held
 to contract 1's JSON and exit codes.
 
-moustache-rating-app was given `https://git.treyco.dev/luke.gee/mo`, a Gitea, and only GitHub was ever
+A project was given a remote on a self-hosted Gitea, and only GitHub was ever
 created on: the push found no repository, and the fleet cast off onto it waited on its first claim. These are
 the cases that fixed it, asked of the script a project is now given rather than of the keel.
 
@@ -145,8 +145,8 @@ class ForgeTest(unittest.TestCase):
         self.assertEqual(self.posts(), ["/api/v1/orgs/crew/repos"])
 
     def test_the_owner_is_matched_to_the_login_whatever_its_case(self) -> None:
-        Gitea.login = "Luke.Gee"
-        self.assertEqual(self.forge("ensure-repo", "--private", remote="luke.gee/mo")[0], 0)
+        Gitea.login = "Some.Owner"
+        self.assertEqual(self.forge("ensure-repo", "--private", remote="some.owner/repo")[0], 0)
         self.assertEqual(self.posts(), ["/api/v1/user/repos"])
 
     def test_a_repository_that_is_there_is_not_created(self) -> None:
