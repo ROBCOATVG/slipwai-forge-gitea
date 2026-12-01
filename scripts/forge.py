@@ -13,6 +13,13 @@ the API's (`git-ssh.` beside `git.`) needs `--remote https://<host>/<owner>/<nam
 The standard library only, one file, no `/dev/tty`: it runs inside a generated project, where no slipwai is
 installed, on Linux, macOS and Windows under Git Bash.
 
+A secret (`set-secret`) is read from standard input and sent in a request's body: it is never in argv,
+never in a URL, and never in anything this script prints.
+
+Gitea has no deployment environments and no OIDC issuer a cloud can trust, so `ensure-environment` and
+`oidc-subject` exit 3 (a caller skips them, as `ensure_environments` was always skipped on a Gitea), and so
+does `--environment` on a variable or a secret.
+
 Exit codes: 0 done; 1 failed, with one line on stderr ending in what fixes it; 2 usage; 3 this forge does
 not do that; 4 the forge could not be reached or GITEA_TOKEN was missing or refused.
 """
@@ -34,10 +41,29 @@ WHERE = "Settings > Applications > Generate token"
 #: Facts about this forge, said here as `forge.json` says them: `describe` answers them with no network.
 IDENTITY = "stored"
 CI = {"dialect": "actions", "directory": ".github/workflows", "also": [".gitea/workflows"]}
-CAPABILITIES: list[str] = []
-#: The verbs contract 1 names that this package does not do yet. Each exits 3, which a caller reads as
-#: "not here" — as `ensure_environments` has always been skipped on a Gitea.
-NOT_HERE = ("failed-log", "set-variable", "set-secret", "ensure-environment", "dispatch", "oidc-subject")
+CAPABILITIES = ["dispatch", "failed-log", "secrets", "variables"]
+#: The verbs contract 1 names that Gitea has nothing for. Each exits 3, which a caller reads as "not here" —
+#: as `ensure_environments` has always been skipped on a Gitea.
+NOT_HERE = ("ensure-environment", "oidc-subject")
+#: Each verb of contract 1 done here: how many words it takes before its flags, and the flags it takes.
+#: `--remote` is taken by every verb; `--input` may be given more than once.
+VERBS: dict[str, tuple[int, tuple[str, ...]]] = {
+    "describe": (0, ()),
+    "ensure-repo": (0, ("--private",)),
+    "ci-runs": (0, ("--branch", "--limit")),
+    "failed-log": (0, ("--url",)),
+    "set-variable": (2, ("--environment",)),
+    "set-secret": (1, ("--environment",)),
+    "dispatch": (1, ("--ref", "--input")),
+}
+#: Flags that stand alone; every other flag takes the word after it.
+SWITCHES = ("--private",)
+#: What a variable or secret may be called, and so what reaches a URL as a name.
+NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+#: The run a run's URL names: `https://<gitea>/owner/name/actions/runs/<n>`, with or without more after.
+RUN_ID = re.compile(r"/runs/(\d+)(?:/|$|\?|#)")
+#: A job's conclusion that is a failure, by the harbourmaster's `RED`.
+RED = ("failure", "timed_out", "startup_failure")
 #: Every request names itself. The default `Python-urllib/3.x` agent is a banned signature on proxies that
 #: front a self-hosted forge — Cloudflare answers 403 with a body of `error code: 1010` before the forge sees
 #: the request at all — and that refusal looks exactly like a bad token until the body is read.
@@ -95,15 +121,17 @@ def api_of(scheme: str, netloc: str) -> str:
     return f"{scheme}://{netloc}/api/v1"
 
 
-def call(method: str, url: str, body: object | None = None) -> tuple[int, object]:
-    """One request with the token, as (status, decoded JSON or None). A missing or refused token, and a host
-    that cannot be reached, exit 4; any other status is the caller's to read."""
+def call(method: str, url: str, body: object | None = None, as_text: bool = False) -> tuple[int, object]:
+    """One request with the token, as (status, decoded JSON or None; or the body as text where `as_text`). A
+    missing or refused token, and a host that cannot be reached, exit 4; any other status is the caller's to
+    read. Nothing here prints the body it sent, which may hold a secret."""
     token = os.environ.get(TOKEN, "")
     if not token:
         raise Refused(f"{TOKEN} is not set: make a token on the Gitea ({WHERE}) and export {TOKEN}", 4)
     data = None if body is None else json.dumps(body).encode("utf-8")
     request = urllib.request.Request(url, data=data, method=method, headers={
-        "Authorization": f"token {token}", "Accept": "application/json", "Content-Type": "application/json",
+        "Authorization": f"token {token}", "Accept": "text/plain" if as_text else "application/json",
+        "Content-Type": "application/json",
         "User-Agent": USER_AGENT,
     })
     try:
@@ -122,6 +150,8 @@ def call(method: str, url: str, body: object | None = None) -> tuple[int, object
     except (urllib.error.URLError, OSError) as error:
         reason = getattr(error, "reason", error)
         raise Refused(f"{url} could not be reached ({reason}): check the remote and the network", 4) from None
+    if as_text:
+        return status, raw.decode("utf-8", errors="replace") if status == 200 else None
     try:
         return status, json.loads(raw.decode("utf-8")) if raw.strip() else None
     except (UnicodeDecodeError, ValueError):
@@ -191,45 +221,184 @@ def ci_runs(remote: str, branch: str, limit: int) -> list[dict]:
             for run in runs[:limit] if isinstance(run, dict)]
 
 
-def arguments(argv: list[str]) -> tuple[str, dict[str, str]]:
-    """The verb and its flags, or a usage refusal (exit 2). `--remote` may come anywhere after the verb."""
-    usage = "forge.py <describe|ensure-repo|ci-runs> [--private] [--branch <b>] [--limit <n>] [--remote <url>]"
+def failed_log(remote: str, url: str) -> str:
+    """The failed jobs' logs of the run a URL names, each under a line naming its job, as text.
+
+    Gitea Actions' `/actions/runs/<run>/jobs` and `/actions/jobs/<id>/logs` (Gitea 1.24 or later). A Gitea
+    that has neither answers 404, and that is exit 3: this Gitea cannot give a log over its API, and the
+    mender goes on without one."""
+    scheme, netloc, path = parsed(remote)
+    run = RUN_ID.search(url)
+    if not run:
+        raise Refused(f"{url} names no run: give the run's URL, .../actions/runs/<n>", 2)
+    api = f"{api_of(scheme, netloc)}/repos/{path}/actions"
+    status, said = call("GET", f"{api}/runs/{run.group(1)}/jobs")
+    if status == 404:
+        raise Refused(f"{host_of(netloc)} gives no job list for run {run.group(1)} of {path} over its API: read "
+                      f"the log at {url}, or a Gitea new enough to give it (1.24)", 3)
+    jobs = said.get("jobs") if isinstance(said, dict) else None
+    if status != 200 or not isinstance(jobs, list):
+        raise Refused(f"the job list of run {run.group(1)} of {path} answered {status}: read the log at {url}")
+    red = [job for job in jobs if isinstance(job, dict)
+           and (job.get("conclusion") in RED or job.get("status") in RED)]
+    if not red:
+        raise Refused(f"run {run.group(1)} of {path} has no failed job, so there is no failed log: read it at "
+                      f"{url}")
+    logs = []
+    for job in red:
+        status, log = call("GET", f"{api}/jobs/{job.get('id')}/logs", as_text=True)
+        if status == 404:
+            raise Refused(f"{host_of(netloc)} gives no job log over its API: read the log at {url}, or a Gitea "
+                          f"new enough to give it (1.24)", 3)
+        if status != 200 or not isinstance(log, str):
+            raise Refused(f"the log of job {job.get('name') or job.get('id')} answered {status}: read it at {url}")
+        logs.append(f"== {job.get('name') or job.get('id')} ==\n{log}")
+    return "\n".join(log if log.endswith("\n") else f"{log}\n" for log in logs)
+
+
+def checked_name(name: str, what: str) -> str:
+    if not NAME.match(name):
+        raise Refused(f"{name!r} is not a {what} name Gitea takes: letters, digits and _, not first a digit", 2)
+    return name
+
+
+def no_environment(environment: str | None) -> None:
+    if environment:
+        raise Refused(f"Gitea has no environments, so nothing can be set on {environment}: set it on the "
+                      f"repository, without --environment", 3)
+
+
+def set_variable(remote: str, name: str, value: str, environment: str | None) -> dict:
+    """An Actions variable on the repository: created with POST, updated with PUT, and the GET says which,
+    as aws's `configure_gitea` did."""
+    no_environment(environment)
+    scheme, netloc, path = parsed(remote)
+    at = f"{api_of(scheme, netloc)}/repos/{path}/actions/variables/{checked_name(name, 'variable')}"
+    found, _ = call("GET", at)
+    status, _ = call("PUT" if found == 200 else "POST", at, {"name": name, "value": value})
+    if status not in (200, 201, 204):
+        raise Refused(f"setting variable {name} on {path} answered {status}: give {TOKEN} repository write, or "
+                      f"set it under the repository's Settings > Actions > Variables")
+    return {}
+
+
+def secret_value() -> str:
+    """The secret, from standard input; one line ending is dropped, as `echo` adds one. Never a terminal:
+    this script reads no `/dev/tty`, and a prompt nobody answers is a hung bootstrap."""
+    if sys.stdin is None or sys.stdin.isatty():
+        raise Refused("set-secret reads the value from standard input: printf %s \"$VALUE\" | python3 "
+                      "scripts/forge.py set-secret <NAME>", 2)
+    value = sys.stdin.read()
+    value = value[:-2] if value.endswith("\r\n") else value[:-1] if value.endswith("\n") else value
+    if not value:
+        raise Refused("set-secret was given no value on standard input: pipe the value in, never in argv", 2)
+    return value
+
+
+def set_secret(remote: str, name: str, environment: str | None) -> dict:
+    """An Actions secret on the repository, the value in the request's body and nowhere else."""
+    no_environment(environment)
+    scheme, netloc, path = parsed(remote)
+    at = f"{api_of(scheme, netloc)}/repos/{path}/actions/secrets/{checked_name(name, 'secret')}"
+    status, _ = call("PUT", at, {"data": secret_value()})
+    if status not in (200, 201, 204):
+        raise Refused(f"setting secret {name} on {path} (value withheld) answered {status}: give {TOKEN} "
+                      f"repository write, or set it under the repository's Settings > Actions > Secrets")
+    return {}
+
+
+def dispatch(remote: str, workflow: str, ref: str | None, inputs: list[str]) -> dict:
+    """Start a workflow, as aws's `deploy.py` promote does: POST to its `dispatches`, on `--ref` or `main`."""
+    scheme, netloc, path = parsed(remote)
+    given: dict[str, str] = {}
+    for one in inputs:
+        key, _, value = one.partition("=")
+        if not key or "=" not in one:
+            raise Refused(f"--input {one} is not key=value", 2)
+        given[key] = value
+    named = urllib.parse.quote(workflow, safe="")
+    status, said = call("POST", f"{api_of(scheme, netloc)}/repos/{path}/actions/workflows/{named}/dispatches",
+                        {"ref": ref or "main", "inputs": given})
+    if status not in (200, 201, 204):
+        message = said.get("message") if isinstance(said, dict) else None
+        detail = f" ({str(message)[:200]})" if message else ""
+        raise Refused(f"starting {workflow} on {path} answered {status}{detail}: {workflow} must be on "
+                      f"{ref or 'main'} with a workflow_dispatch trigger, and {TOKEN} needs repository write")
+    return {}
+
+
+def arguments(argv: list[str]) -> tuple[str, list[str], dict[str, str], list[str]]:
+    """The verb, its words, its flags and its `--input`s, or a usage refusal (exit 2). Flags and `--remote`
+    may come anywhere after the verb; after `--`, every word is one of the verb's own."""
+    usage = f"forge.py <{'|'.join(VERBS)}> [words] [flags] [--remote <url>], each verb's as the README says"
     if not argv:
         raise Refused(f"usage: {usage}", 2)
     verb, rest = argv[0], argv[1:]
+    if verb not in VERBS:
+        raise Refused(f"{verb} is not a verb of contract {CONTRACT}: {', '.join(VERBS)}", 2)
+    count, takes = VERBS[verb]
+    words: list[str] = []
     flags: dict[str, str] = {}
+    inputs: list[str] = []
+    ended = False
     while rest:
         word = rest.pop(0)
-        if word == "--private":
-            flags["private"] = "yes"
-        elif word in ("--remote", "--branch", "--limit") and rest:
-            flags[word[2:]] = rest.pop(0)
+        if ended or not word.startswith("--"):
+            words.append(word)
+        elif word == "--":
+            ended = True
+        elif word in SWITCHES and word in takes:
+            flags[word[2:]] = "yes"
+        elif word in (*takes, "--remote") and rest:
+            if word == "--input":
+                inputs.append(rest.pop(0))
+            else:
+                flags[word[2:]] = rest.pop(0)
         else:
             raise Refused(f"{verb} does not take {word}: {usage}", 2)
-    return verb, flags
+    if len(words) != count:
+        raise Refused(f"{verb} takes {count} word{'s' if count != 1 else ''} before its flags, not {len(words)}: "
+                      f"{usage}", 2)
+    return verb, words, flags, inputs
+
+
+def run(argv: list[str]) -> object:
+    """The verb, done: JSON for every verb but `failed-log`, whose answer is the log as text."""
+    if argv[:1] and argv[0] in NOT_HERE:
+        raise Refused(f"{FORGE} has nothing for {argv[0]}: no environments and no OIDC issuer; a caller skips "
+                      f"it here", 3)
+    verb, words, flags, inputs = arguments(argv)
+    limit = flags.get("limit", "20")
+    if not str(limit).isdigit() or int(limit) < 1:
+        raise Refused("--limit is a whole number of runs, at least 1", 2)
+    if verb == "failed-log" and not flags.get("url"):
+        raise Refused("failed-log takes --url <run url>", 2)
+    remote = origin(flags.get("remote"))
+    if verb == "describe":
+        return describe(remote)
+    if verb == "ensure-repo":
+        return ensure_repo(remote, bool(flags.get("private")))
+    if verb == "ci-runs":
+        return ci_runs(remote, flags.get("branch", "main"), int(limit))
+    if verb == "failed-log":
+        return failed_log(remote, flags["url"])
+    if verb == "set-variable":
+        return set_variable(remote, words[0], words[1], flags.get("environment"))
+    if verb == "set-secret":
+        return set_secret(remote, words[0], flags.get("environment"))
+    return dispatch(remote, words[0], flags.get("ref"), inputs)
 
 
 def main(argv: list[str]) -> int:
     try:
-        if argv[:1] and argv[0] in NOT_HERE:
-            raise Refused(f"{FORGE} does not do {argv[0]} at this version; a caller skips it here", 3)
-        verb, flags = arguments(argv)
-        if verb not in ("describe", "ensure-repo", "ci-runs"):
-            raise Refused(f"{verb} is not a verb of contract {CONTRACT}: describe, ensure-repo or ci-runs", 2)
-        limit = flags.get("limit", "20")
-        if not str(limit).isdigit() or int(limit) < 1:
-            raise Refused("--limit is a whole number of runs, at least 1", 2)
-        remote = origin(flags.get("remote"))
-        if verb == "describe":
-            said: object = describe(remote)
-        elif verb == "ensure-repo":
-            said = ensure_repo(remote, bool(flags.get("private")))
-        else:
-            said = ci_runs(remote, flags.get("branch", "main"), int(limit))
+        said = run(argv)
     except Refused as refused:
         print(f"forge.py: {refused}", file=sys.stderr)
         return refused.code
-    print(json.dumps(said))
+    if isinstance(said, str):
+        sys.stdout.write(said)
+    else:
+        print(json.dumps(said))
     return 0
 
 

@@ -1,5 +1,6 @@
 """`scripts/forge.py` against a Gitea stand-in served on this machine: what the keel's `trunk_remote.ensure_gitea`
-did, moved here (forge plan 26.1c), and held to contract 1's JSON and exit codes.
+did, moved here (forge plan 26.1c), what aws's `configure_gitea` and promote did for a target (26.3a), and held
+to contract 1's JSON and exit codes.
 
 moustache-rating-app was given `https://git.treyco.dev/luke.gee/mo`, a Gitea, and only GitHub was ever
 created on: the push found no repository, and the fleet cast off onto it waited on its first claim. These are
@@ -34,6 +35,12 @@ class Gitea(BaseHTTPRequestHandler):
     repo_status: int | None = None
     runs: list[dict] = []
     seen: list[tuple[str, str, dict | None, dict[str, str]]] = []
+    variables: dict[str, Any] = {}
+    secrets: dict[str, Any] = {}
+    #: A run's jobs, and each job's log; `logs` None is a Gitea too old to give them.
+    jobs: list[dict] | None = []
+    logs: dict[int, str] = {}
+    dispatched: int = 204
 
     def reply(self, status: int, body: object | str | None) -> None:
         data = body.encode() if isinstance(body, str) else b"" if body is None else json.dumps(body).encode()
@@ -57,6 +64,27 @@ class Gitea(BaseHTTPRequestHandler):
             return self.reply(200, {"login": cls.login})
         if self.command == "GET" and path.endswith("/actions/runs"):
             return self.reply(200, {"total_count": len(cls.runs), "workflow_runs": cls.runs})
+        if "/actions/variables/" in path:
+            name = path.rsplit("/", 1)[-1]
+            if self.command == "GET":
+                found = name in cls.variables
+                return self.reply(200 if found else 404, {"name": name, "data": cls.variables.get(name)})
+            if (self.command == "POST") == (name in cls.variables):
+                return self.reply(409 if self.command == "POST" else 404, {"message": "wrong verb"})
+            cls.variables[name] = (body or {}).get("value")
+            return self.reply(201 if self.command == "POST" else 204, None)
+        if self.command == "PUT" and "/actions/secrets/" in path:
+            cls.secrets[path.rsplit("/", 1)[-1]] = (body or {}).get("data")
+            return self.reply(201, None)
+        if self.command == "POST" and path.endswith("/dispatches"):
+            return self.reply(cls.dispatched, None if cls.dispatched == 204 else {"message": "workflow not found"})
+        if self.command == "GET" and path.endswith("/jobs") and "/actions/runs/" in path:
+            if cls.jobs is None:
+                return self.reply(404, {"message": "not found"})
+            return self.reply(200, {"total_count": len(cls.jobs), "jobs": cls.jobs})
+        if self.command == "GET" and path.endswith("/logs") and "/actions/jobs/" in path:
+            log = cls.logs.get(int(path.split("/")[-2]))
+            return self.reply(200, log) if log is not None else self.reply(404, {"message": "no log"})
         if self.command == "GET" and path.startswith("/api/v1/repos/"):
             if cls.repo_status:
                 return self.reply(cls.repo_status, {"message": "no"})
@@ -69,7 +97,7 @@ class Gitea(BaseHTTPRequestHandler):
             return self.reply(201, {"full_name": made})
         return self.reply(404, {"message": f"no route {self.command} {path}"})
 
-    do_GET = do_POST = answer
+    do_GET = do_POST = do_PUT = answer
 
     def log_message(self, *_: object) -> None:
         return
@@ -79,6 +107,7 @@ class ForgeTest(unittest.TestCase):
     def setUp(self) -> None:
         Gitea.have, Gitea.login, Gitea.refuse, Gitea.repo_status = set(), "me", None, None
         Gitea.runs, Gitea.seen = [], []
+        Gitea.variables, Gitea.secrets, Gitea.jobs, Gitea.logs, Gitea.dispatched = {}, {}, [], {}, 204
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Gitea)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
@@ -88,11 +117,11 @@ class ForgeTest(unittest.TestCase):
         self.addCleanup(self.dir.cleanup)
         self.env = {**os.environ, TOKEN_ENV: TOKEN, "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
 
-    def forge(self, *argv: str, remote: str | None = "me/demo") -> tuple[int, Any, str]:
+    def forge(self, *argv: str, remote: str | None = "me/demo", stdin: str = "") -> tuple[int, Any, str]:
         """`forge.py` run as the toolkit runs it; its exit, its stdout as JSON (or the text), and its stderr."""
         given = ("--remote", f"{self.base}/{remote}.git") if remote else ()
         done = subprocess.run([sys.executable, str(SCRIPT), *argv, *given], cwd=self.dir.name, env=self.env,
-                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60, check=False)
+                              input=stdin, capture_output=True, text=True, timeout=60, check=False)
         try:
             out: Any = json.loads(done.stdout) if done.stdout.strip() else None
         except ValueError:
@@ -195,12 +224,95 @@ class ForgeTest(unittest.TestCase):
              "url": "https://g/api/runs/1"}])
         self.assertIn("branch=main", Gitea.seen[0][1])
 
-    def test_a_verb_not_claimed_exits_3_and_one_not_in_the_contract_exits_2(self) -> None:
-        for verb in ("failed-log", "set-variable", "set-secret", "ensure-environment", "dispatch", "oidc-subject"):
-            self.assertEqual(self.forge(verb)[:2], (3, None), verb)
-        self.assertEqual(self.forge("no-such-verb")[:2], (2, None))
-        self.assertEqual(self.forge("ci-runs", "--limit", "many")[:2], (2, None))
+    def test_what_gitea_has_nothing_for_exits_3_and_one_not_in_the_contract_exits_2(self) -> None:
+        argv: tuple[str, ...]
+        for argv in (("ensure-environment", "production"), ("oidc-subject",),
+                     ("set-variable", "A", "1", "--environment", "production")):
+            self.assertEqual(self.forge(*argv)[:2], (3, None), argv)
+        for argv in (("no-such-verb",), ("ci-runs", "--limit", "many"), ("failed-log",), ("dispatch",),
+                     ("failed-log", "--url", "https://g/me/demo/pulls/3"), ("set-variable", "bad-name", "1"),
+                     ("set-secret", "A"), ("dispatch", "x.yml", "--input", "novalue"), ("set-variable", "A")):
+            self.assertEqual(self.forge(*argv)[:2], (2, None), argv)
         self.assertEqual(Gitea.seen, [])
+
+    def test_describe_agrees_with_the_manifest(self) -> None:
+        manifest = json.loads((SCRIPT.parent.parent / "forge.json").read_text(encoding="utf-8"))
+        _, out, _ = self.forge("describe")
+        self.assertEqual(out["ci"], {"dialect": "actions", "directory": ".github/workflows",
+                                     "also": [".gitea/workflows"]})
+        self.assertEqual((out["ci"], out["identity"], sorted(out["capabilities"])),
+                         (manifest["ci"], manifest["identity"], sorted(manifest["capabilities"])))
+
+    def test_failed_log_is_each_failed_job_s_log_under_its_name(self) -> None:
+        Gitea.jobs = [{"id": 7, "name": "build", "status": "completed", "conclusion": "success"},
+                      {"id": 8, "name": "test", "status": "completed", "conclusion": "failure"}]
+        Gitea.logs = {7: "fine\n", 8: "FAIL: test_x\n"}
+        code, out, err = self.forge("failed-log", "--url", "https://g/me/demo/actions/runs/12")
+        self.assertEqual((code, out), (0, "== test ==\nFAIL: test_x\n"), err)
+        self.assertEqual([path for _, path, _, _ in Gitea.seen],
+                         ["/api/v1/repos/me/demo/actions/runs/12/jobs", "/api/v1/repos/me/demo/actions/jobs/8/logs"])
+
+    def test_a_gitea_that_cannot_give_job_logs_exits_3_saying_so(self) -> None:
+        Gitea.jobs = None
+        code, out, err = self.forge("failed-log", "--url", "https://g/me/demo/actions/runs/12")
+        self.assertEqual((code, out), (3, None))
+        self.assertIn("1.24", err)
+        Gitea.jobs = [{"id": 9, "name": "test", "conclusion": "failure"}]
+        self.assertEqual(self.forge("failed-log", "--url", "https://g/me/demo/actions/runs/12")[0], 3)
+
+    def test_a_run_with_no_failed_job_has_no_failed_log(self) -> None:
+        Gitea.jobs = [{"id": 7, "name": "build", "conclusion": "success"}]
+        code, out, err = self.forge("failed-log", "--url", "https://g/me/demo/actions/runs/12")
+        self.assertEqual((code, out), (1, None))
+        self.assertEqual(len(err.strip().splitlines()), 1)
+
+    def test_set_variable_creates_with_post_and_updates_with_put(self) -> None:
+        self.assertEqual(self.forge("set-variable", "AWS_REGION", "eu-west-2")[:2], (0, {}))
+        self.assertEqual(self.forge("set-variable", "AWS_REGION", "us-east-1")[:2], (0, {}))
+        self.assertEqual(Gitea.variables, {"AWS_REGION": "us-east-1"})
+        at = "/api/v1/repos/me/demo/actions/variables/AWS_REGION"
+        self.assertEqual([(method, path) for method, path, _, _ in Gitea.seen],
+                         [("GET", at), ("POST", at), ("GET", at), ("PUT", at)])
+
+    def test_a_secret_goes_from_stdin_into_the_body_and_nowhere_else(self) -> None:
+        secret = "s3cr3t-value-never-shown"
+        code, out, err = self.forge("set-secret", "DEPLOY_KEY", stdin=secret + "\n")
+        self.assertEqual((code, out), (0, {}), err)
+        self.assertEqual(Gitea.secrets, {"DEPLOY_KEY": secret})
+        self.assertEqual([(method, path) for method, path, _, _ in Gitea.seen],
+                         [("PUT", "/api/v1/repos/me/demo/actions/secrets/DEPLOY_KEY")])
+        self.assertNotIn(secret, err)
+        Gitea.refuse = (500, '{"message": "boom"}')
+        code, out, err = self.forge("set-secret", "DEPLOY_KEY", stdin=secret)
+        self.assertEqual(code, 1)
+        self.assertIn("value withheld", err)
+        self.assertNotIn(secret, err + str(out))
+        for _, path, _, headers in Gitea.seen:
+            self.assertNotIn(secret, path + json.dumps(headers))
+
+    def test_a_refused_token_on_a_secret_exits_4_naming_it(self) -> None:
+        self.env[TOKEN_ENV] = "wrong"
+        code, _, err = self.forge("set-secret", "DEPLOY_KEY", stdin="v")
+        self.assertEqual(code, 4)
+        self.assertIn("GITEA_TOKEN", err)
+        self.assertNotIn("wrong", err)
+
+    def test_dispatch_posts_the_ref_and_inputs(self) -> None:
+        code, out, err = self.forge("dispatch", "production.yml", "--input", "commit=abc", "--input", "note=a=b")
+        self.assertEqual((code, out), (0, {}), err)
+        self.assertEqual([(method, path, body) for method, path, body, _ in Gitea.seen],
+                         [("POST", "/api/v1/repos/me/demo/actions/workflows/production.yml/dispatches",
+                           {"ref": "main", "inputs": {"commit": "abc", "note": "a=b"}})])
+        self.forge("dispatch", "production.yml", "--ref", "release")
+        self.assertEqual(Gitea.seen[-1][2], {"ref": "release", "inputs": {}})
+
+    def test_a_dispatch_the_gitea_refuses_ends_in_the_fix(self) -> None:
+        Gitea.dispatched = 404
+        code, _, err = self.forge("dispatch", "production.yml")
+        self.assertEqual(code, 1)
+        self.assertEqual(len(err.strip().splitlines()), 1)
+        self.assertIn("workflow not found", err)
+        self.assertTrue(err.strip().endswith("needs repository write"), err)
 
     def test_origin_is_read_as_typed_when_no_remote_is_given(self) -> None:
         for argv in (["init", "--quiet"], ["remote", "add", "origin", f"{self.base}/me/demo.git"],
