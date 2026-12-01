@@ -95,11 +95,13 @@ jobs:
         run: python -m pip install --disable-pip-version-check 'git+https://github.com/ROBCOATVG/slipwai@main' ruff mypy
       - name: Conformance against the keel's main
         run: python -m slipwai.conformance --forge "$PWD/gitea"
+      # Each check below runs whatever the one before it found, so one red step never hides another.
       - name: This package's own tests
+        if: ${{ !cancelled() }}
         working-directory: gitea
         run: python -m unittest discover -s tests -v
       - name: Lint and types
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
         working-directory: gitea
         run: |
           set -eu
