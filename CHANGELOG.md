@@ -3,6 +3,12 @@
 What changed in each release of gitea. Newest first, one entry per released version; the entry being
 written lives in `changelog.d/` until `slipwai package version` assembles it.
 
+## 1.0.1 — PATCH
+
+**The first release of the gitea forge.** 1.0.0 was withdrawn before it reached the chandlery: its tests
+quoted a real self-hosted Gitea, account and project as stand-in data. They name none now; `scripts/forge.py`
+is unchanged from 1.0.0, so everything 1.0.0's entry says it does, 1.0.1 does.
+
 ## 1.0.0
 
 **Gitea ships as a forge package: `scripts/forge.py` at contract 1, over Gitea's API with `GITEA_TOKEN`.**
