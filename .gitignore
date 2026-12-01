@@ -1,0 +1,4 @@
+# What `make release` builds. A release holds what the tag holds, so its own output is in none.
+dist/
+__pycache__/
+*.pyc

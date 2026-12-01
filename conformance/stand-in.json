@@ -1,0 +1,16 @@
+{
+  "routes": {
+    "GET /api/v1/version": {"status": 200, "body": {"version": "1.24.0"}},
+    "GET /api/v1/user": {"status": 200, "body": {"login": "slipwai"}},
+    "GET /api/v1/repos/slipwai/conformance": {"status": 200, "body": {"full_name": "slipwai/conformance"}},
+    "GET /api/v1/repos/slipwai/conformance/actions/runs": {"status": 200, "body": {"total_count": 2, "workflow_runs": [
+      {"id": 2, "status": "completed", "conclusion": "success", "head_sha": "0123456789abcdef0123456789abcdef01234567",
+       "head_branch": "main", "path": "verify.yml@refs/heads/main", "display_title": "Merge slice 2",
+       "html_url": "https://gitea.example/slipwai/conformance/actions/runs/2"},
+      {"id": 1, "status": "completed", "conclusion": "failure", "head_sha": "89abcdef0123456789abcdef0123456789abcdef",
+       "head_branch": "main", "path": "verify.yml@refs/heads/main", "display_title": "Merge slice 1",
+       "html_url": "https://gitea.example/slipwai/conformance/actions/runs/1"}
+    ]}}
+  },
+  "tools": {}
+}

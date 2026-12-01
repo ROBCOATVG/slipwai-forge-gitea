@@ -1,0 +1,25 @@
+{
+  "name": "gitea",
+  "label": "Gitea — a self-hosted forge with Actions, reached over its API with a token",
+  "description": "Gitea as a slipwai forge: a project's repository on a Gitea you run, created and read over its API with GITEA_TOKEN.",
+  "kind": "forge",
+  "core": ">=9.1,<10",
+  "hosts": [],
+  "probe": {
+    "path": "/api/v1/version",
+    "status": [200]
+  },
+  "credential": {
+    "kind": "token",
+    "env": "GITEA_TOKEN",
+    "where": "Settings → Applications → Generate token"
+  },
+  "identity": "stored",
+  "ci": {
+    "dialect": "actions",
+    "directory": ".github/workflows",
+    "also": [".gitea/workflows"]
+  },
+  "capabilities": [],
+  "tags": ["forge", "gitea", "actions", "self-hosted"]
+}
