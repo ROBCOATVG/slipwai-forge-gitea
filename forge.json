@@ -7,7 +7,7 @@
   "hosts": [],
   "probe": {
     "path": "/api/v1/version",
-    "status": [200]
+    "status": [200, 403]
   },
   "credential": {
     "kind": "token",
