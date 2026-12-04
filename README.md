@@ -4,7 +4,8 @@ Gitea as a slipwai forge: a project's repository and its Actions CI on a Gitea y
 API with a token from `GITEA_TOKEN` (Settings → Applications → Generate token). `slipwai forge install gitea`.
 
 A Gitea has no host anybody knows in advance, so this forge claims none: the keel asks an https remote's
-host `GET /api/v1/version`, and a 200 there is a Gitea.
+host `GET /api/v1/version`, and a 200 there is a Gitea. So is a 403: a Gitea that requires sign-in for
+everything answers its own API with one where nobody is signed in, and a path it does not have with a 404.
 
 ## What is in it
 

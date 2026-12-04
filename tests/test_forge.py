@@ -243,6 +243,14 @@ class ForgeTest(unittest.TestCase):
         self.assertEqual((out["ci"], out["identity"], sorted(out["capabilities"])),
                          (manifest["ci"], manifest["identity"], sorted(manifest["capabilities"])))
 
+    def test_the_probe_takes_a_gitea_that_requires_sign_in_for_one(self) -> None:
+        """A Gitea that requires sign-in answers its API with a 403 where no token is sent, and the keel's
+        probe sends none: read as "not a Gitea", no forge was recorded and the first merge was refused."""
+        probe = json.loads((SCRIPT.parent.parent / "forge.json").read_text(encoding="utf-8"))["probe"]
+        self.assertEqual(probe["path"], "/api/v1/version")
+        self.assertEqual(sorted(probe["status"]), [200, 403])
+        self.assertNotIn(404, probe["status"], "what a host that is not a Gitea answers")
+
     def test_failed_log_is_each_failed_job_s_log_under_its_name(self) -> None:
         Gitea.jobs = [{"id": 7, "name": "build", "status": "completed", "conclusion": "success"},
                       {"id": 8, "name": "test", "status": "completed", "conclusion": "failure"}]
